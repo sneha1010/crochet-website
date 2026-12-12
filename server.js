@@ -80,7 +80,7 @@ app.post("/api/create-order", requireVerifiedPhone, async (req, res) => {
   try {
     const { items, customer } = req.body || {};
     if (!customer?.name || !customer?.email || !customer?.address) return res.status(400).json({ error: "Enter your name, email and delivery address." });
-    const suppliedPhone = String(customer.phone || "").replace(/\\s/g, "");
+    const suppliedPhone = String(customer.phone || "").replace(/\s/g, "");
     if (suppliedPhone !== req.verifiedPhone) return res.status(401).json({ error: "The delivery phone number must match the verified mobile number." });
     if (!Array.isArray(items) || !items.length) return res.status(400).json({ error: "Cart is empty." });
     if (!process.env.RAZORPAY_KEY_ID || !process.env.RAZORPAY_KEY_SECRET) return res.status(503).json({ error: "Razorpay keys are not configured." });
