@@ -3,77 +3,114 @@ const express = require("express");
 const Razorpay = require("razorpay");
 const crypto = require("crypto");
 const path = require("path");
+const { PrismaClient } = require("@prisma/client");
 
 const app = express();
+const prisma = new PrismaClient();
 app.use(express.json());
 app.use(express.static(path.join(__dirname, "public")));
 
-const products = new Map([
-  ["sunflower-1", { id: "sunflower-1", name: "Single Crochet Sunflower", description: "One cheerful bloom, made by hand.", price: 199, stock: 50, active: true, image: "/images/sunflower-single.png" }],
-  ["sunflower-2", { id: "sunflower-2", name: "Sunflower Pair", description: "Two little blooms to share the joy.", price: 299, stock: 50, active: true, image: "/images/sunflower-pair.png" }]
-]);
-const pendingOrders = new Map();
-const orders = [];
 const sessions = new Map();
 const loginAttempts = new Map();
-
-const safeProduct = p => ({ ...p });
 const adminPassword = process.env.ADMIN_PASSWORD;
+const orderInclude = { customer: true, items: true };
 
 function requireAdmin(req, res, next) {
   const token = req.get("x-admin-session");
   if (!token || !sessions.has(token)) return res.status(401).json({ error: "Please sign in again." });
   next();
 }
+function productDto(p) {
+  return { ...p, price: Number(p.price) };
+}
+function orderDto(o) {
+  return {
+    id: o.displayId,
+    amount: Number(o.amount),
+    customer: { name: o.customer.name, email: o.customer.email, phone: o.customer.phone, address: o.customer.address },
+    items: o.items.map(i => ({ id: i.productId, name: i.name, unitPrice: Number(i.unitPrice), quantity: i.quantity })),
+    paymentId: o.razorpayPaymentId,
+    paymentStatus: o.paymentStatus,
+    status: o.status,
+    createdAt: o.createdAt.toISOString()
+  };
+}
 
-app.get("/api/products", (req, res) => {
-  res.json([...products.values()].filter(p => p.active).map(safeProduct));
+app.get("/api/products", async (req, res, next) => {
+  try {
+    const products = await prisma.product.findMany({ where: { active: true }, orderBy: { createdAt: "asc" } });
+    res.json(products.map(productDto));
+  } catch (e) { next(e); }
 });
 
 app.post("/api/create-order", async (req, res) => {
   try {
-    const { items, customer } = req.body;
+    const { items, customer } = req.body || {};
     if (!customer?.name || !customer?.email || !customer?.phone || !customer?.address) return res.status(400).json({ error: "Complete all delivery details." });
     if (!Array.isArray(items) || !items.length) return res.status(400).json({ error: "Cart is empty." });
-    let amount = 0;
-    const orderItems = items.map(item => {
-      const p = products.get(item.id);
+    if (!process.env.RAZORPAY_KEY_ID || !process.env.RAZORPAY_KEY_SECRET) return res.status(503).json({ error: "Razorpay keys are not configured." });
+
+    const requested = new Map();
+    for (const item of items) {
       const quantity = Math.max(1, Math.min(10, Number(item.quantity) || 1));
-      if (!p || !p.active) throw new Error("A selected product is unavailable.");
+      requested.set(String(item.id), (requested.get(String(item.id)) || 0) + quantity);
+    }
+    const products = await prisma.product.findMany({ where: { id: { in: [...requested.keys()] }, active: true } });
+    if (products.length !== requested.size) return res.status(400).json({ error: "A selected product is unavailable." });
+    let amount = 0;
+    const orderItems = products.map(p => {
+      const quantity = requested.get(p.id);
       if (quantity > p.stock) throw new Error("Not enough stock for " + p.name + ".");
-      amount += p.price * quantity;
-      return { id: p.id, name: p.name, unitPrice: p.price, quantity };
+      amount += Number(p.price) * quantity;
+      return { productId: p.id, name: p.name, unitPrice: p.price, quantity };
     });
-    if (!process.env.RAZORPAY_KEY_ID || !process.env.RAZORPAY_KEY_SECRET) throw new Error("Razorpay keys are not configured.");
     const rz = new Razorpay({ key_id: process.env.RAZORPAY_KEY_ID, key_secret: process.env.RAZORPAY_KEY_SECRET });
-    const order = await rz.orders.create({ amount: amount * 100, currency: "INR", receipt: "clg_" + Date.now() });
-    pendingOrders.set(order.id, { customer, items: orderItems, amount, createdAt: new Date().toISOString() });
-    res.json({ orderId: order.id, amount: order.amount, currency: order.currency, keyId: process.env.RAZORPAY_KEY_ID });
-  } catch (e) {
-    res.status(400).json({ error: e.message || "Could not create order." });
-  }
+    const razorpayOrder = await rz.orders.create({ amount: Math.round(amount * 100), currency: "INR", receipt: "clg_" + Date.now() });
+    const customerRecord = await prisma.customer.create({ data: {
+      name: String(customer.name).trim(), email: String(customer.email).trim(),
+      phone: String(customer.phone).trim(), address: String(customer.address).trim()
+    }});
+    const saved = await prisma.order.create({ data: {
+      displayId: "CLG-" + crypto.randomBytes(4).toString("hex").toUpperCase(),
+      customerId: customerRecord.id, amount, currency: "INR", paymentStatus: "Pending",
+      status: "Awaiting payment", razorpayOrderId: razorpayOrder.id,
+      items: { create: orderItems }
+    }});
+    res.json({ orderId: razorpayOrder.id, amount: razorpayOrder.amount, currency: razorpayOrder.currency, keyId: process.env.RAZORPAY_KEY_ID, internalOrderId: saved.displayId });
+  } catch (e) { res.status(400).json({ error: e.message || "Could not create order." }); }
 });
 
-app.post("/api/verify-payment", (req, res) => {
+app.post("/api/verify-payment", async (req, res) => {
   try {
-    const { razorpay_order_id, razorpay_payment_id, razorpay_signature } = req.body;
-    const pending = pendingOrders.get(razorpay_order_id);
-    if (!pending) return res.status(404).json({ error: "Order not found." });
-    const expected = crypto.createHmac("sha256", process.env.RAZORPAY_KEY_SECRET).update(razorpay_order_id + "|" + razorpay_payment_id).digest("hex");
-    const supplied = Buffer.from(razorpay_signature || "");
+    const { razorpay_order_id, razorpay_payment_id, razorpay_signature } = req.body || {};
+    if (!razorpay_order_id || !razorpay_payment_id || !razorpay_signature) return res.status(400).json({ error: "Payment details are incomplete." });
+    const expected = crypto.createHmac("sha256", process.env.RAZORPAY_KEY_SECRET || "").update(razorpay_order_id + "|" + razorpay_payment_id).digest("hex");
+    const supplied = Buffer.from(String(razorpay_signature));
     const expectedBuffer = Buffer.from(expected);
     if (supplied.length !== expectedBuffer.length || !crypto.timingSafeEqual(expectedBuffer, supplied)) return res.status(400).json({ error: "Payment verification failed." });
-    pending.items.forEach(item => { const p = products.get(item.id); if (p) p.stock = Math.max(0, p.stock - item.quantity); });
-    const saved = { id: "CLG-" + String(orders.length + 1).padStart(4, "0"), ...pending, paymentId: razorpay_payment_id, paymentStatus: "Paid", status: "New" };
-    orders.unshift(saved);
-    pendingOrders.delete(razorpay_order_id);
-    res.json({ verified: true, orderId: saved.id });
-  } catch (e) {
-    res.status(400).json({ error: "Could not verify payment." });
-  }
+
+    const existing = await prisma.order.findUnique({ where: { razorpayOrderId: razorpay_order_id } });
+    if (!existing) return res.status(404).json({ error: "Order not found." });
+    if (existing.paymentStatus === "Paid") return res.json({ verified: true, orderId: existing.displayId });
+
+    await prisma.$transaction(async tx => {
+      const order = await tx.order.findUnique({ where: { id: existing.id }, include: { items: true } });
+      if (!order || order.paymentStatus === "Paid") return;
+      for (const item of order.items) {
+        const changed = await tx.product.updateMany({
+          where: { id: item.productId, active: true, stock: { gte: item.quantity } },
+          data: { stock: { decrement: item.quantity } }
+        });
+        if (changed.count !== 1) throw new Error("Insufficient stock to complete this order. Please contact the store.");
+      }
+      await tx.order.update({ where: { id: order.id }, data: { paymentStatus: "Paid", status: "New", razorpayPaymentId: razorpay_payment_id } });
+    });
+    const saved = await prisma.order.findUnique({ where: { id: existing.id } });
+    res.json({ verified: true, orderId: saved.displayId });
+  } catch (e) { res.status(400).json({ error: e.message || "Could not verify payment." }); }
 });
 
-// Admin authentication: set a strong ADMIN_PASSWORD in the server environment.
+// Admin authentication remains a prototype in-memory session; order and product data are persisted.
 app.post("/api/admin/login", (req, res) => {
   const ip = req.ip;
   const attempt = loginAttempts.get(ip) || { count: 0, since: Date.now() };
@@ -90,41 +127,87 @@ app.post("/api/admin/login", (req, res) => {
   res.json({ token });
 });
 app.post("/api/admin/logout", requireAdmin, (req, res) => { sessions.delete(req.get("x-admin-session")); res.json({ ok: true }); });
-app.get("/api/admin/overview", requireAdmin, (req, res) => {
-  const paid = orders.filter(o => o.paymentStatus === "Paid");
-  res.json({ totalOrders: orders.length, revenue: paid.reduce((s, o) => s + o.amount, 0), pendingOrders: orders.filter(o => o.status === "New" || o.status === "Processing").length, products: products.size, lowStock: [...products.values()].filter(p => p.stock <= 5).length, recentOrders: orders.slice(0, 6) });
+
+app.get("/api/admin/overview", requireAdmin, async (req, res, next) => {
+  try {
+    const [totalOrders, paidOrders, pendingOrders, productCount, lowStock, recent] = await Promise.all([
+      prisma.order.count(),
+      prisma.order.findMany({ where: { paymentStatus: "Paid" }, select: { amount: true } }),
+      prisma.order.count({ where: { status: { in: ["New", "Processing"] }, paymentStatus: "Paid" } }),
+      prisma.product.count(),
+      prisma.product.count({ where: { stock: { lte: 5 } } }),
+      prisma.order.findMany({ take: 6, orderBy: { createdAt: "desc" }, include: orderInclude })
+    ]);
+    res.json({ totalOrders, revenue: paidOrders.reduce((sum, o) => sum + Number(o.amount), 0), pendingOrders, products: productCount, lowStock, recentOrders: recent.map(orderDto) });
+  } catch (e) { next(e); }
 });
-app.get("/api/admin/products", requireAdmin, (req, res) => res.json([...products.values()]));
-app.post("/api/admin/products", requireAdmin, (req, res) => {
-  const { name, description = "", price, stock = 0, image = "" } = req.body || {};
-  if (!name || !Number.isFinite(Number(price)) || Number(price) <= 0) return res.status(400).json({ error: "Product name and a valid price are required." });
-  const id = "product-" + crypto.randomBytes(5).toString("hex");
-  const product = { id, name: String(name).trim(), description: String(description), price: Number(price), stock: Math.max(0, Number(stock) || 0), active: true, image: String(image) };
-  products.set(id, product); res.status(201).json(product);
+app.get("/api/admin/products", requireAdmin, async (req, res, next) => {
+  try { res.json((await prisma.product.findMany({ orderBy: { createdAt: "asc" } })).map(productDto)); }
+  catch (e) { next(e); }
 });
-app.put("/api/admin/products/:id", requireAdmin, (req, res) => {
-  const current = products.get(req.params.id);
-  if (!current) return res.status(404).json({ error: "Product not found." });
-  const body = req.body || {};
-  const updated = { ...current, name: body.name ?? current.name, description: body.description ?? current.description, price: body.price === undefined ? current.price : Number(body.price), stock: body.stock === undefined ? current.stock : Math.max(0, Number(body.stock)), image: body.image ?? current.image, active: body.active === undefined ? current.active : Boolean(body.active) };
-  if (!updated.name || !Number.isFinite(updated.price) || updated.price <= 0) return res.status(400).json({ error: "Enter a valid product name and price." });
-  products.set(updated.id, updated); res.json(updated);
+app.post("/api/admin/products", requireAdmin, async (req, res, next) => {
+  try {
+    const { name, description = "", price, stock = 0, image = "" } = req.body || {};
+    if (!name || !Number.isFinite(Number(price)) || Number(price) <= 0) return res.status(400).json({ error: "Product name and a valid price are required." });
+    const product = await prisma.product.create({ data: {
+      id: "product-" + crypto.randomBytes(5).toString("hex"), name: String(name).trim(),
+      description: String(description), price: Number(price), stock: Math.max(0, Number(stock) || 0),
+      active: true, image: String(image)
+    }});
+    res.status(201).json(productDto(product));
+  } catch (e) { next(e); }
 });
-app.delete("/api/admin/products/:id", requireAdmin, (req, res) => {
-  const p = products.get(req.params.id);
-  if (!p) return res.status(404).json({ error: "Product not found." });
-  p.active = false; res.json({ ok: true });
+app.put("/api/admin/products/:id", requireAdmin, async (req, res, next) => {
+  try {
+    const current = await prisma.product.findUnique({ where: { id: req.params.id } });
+    if (!current) return res.status(404).json({ error: "Product not found." });
+    const body = req.body || {};
+    const price = body.price === undefined ? Number(current.price) : Number(body.price);
+    const stock = body.stock === undefined ? current.stock : Number(body.stock);
+    if (!String(body.name ?? current.name).trim() || !Number.isFinite(price) || price <= 0 || !Number.isInteger(stock) || stock < 0) return res.status(400).json({ error: "Enter a valid product name, price and stock." });
+    const updated = await prisma.product.update({ where: { id: current.id }, data: {
+      name: body.name === undefined ? current.name : String(body.name).trim(),
+      description: body.description ?? current.description, price,
+      stock, image: body.image ?? current.image,
+      active: body.active === undefined ? current.active : Boolean(body.active)
+    }});
+    res.json(productDto(updated));
+  } catch (e) { next(e); }
 });
-app.get("/api/admin/orders", requireAdmin, (req, res) => res.json(orders));
-app.patch("/api/admin/orders/:id", requireAdmin, (req, res) => {
-  const order = orders.find(o => o.id === req.params.id);
-  if (!order) return res.status(404).json({ error: "Order not found." });
-  const allowed = ["New", "Processing", "Shipped", "Delivered", "Cancelled"];
-  if (!allowed.includes(req.body?.status)) return res.status(400).json({ error: "Invalid order status." });
-  order.status = req.body.status; res.json(order);
+app.delete("/api/admin/products/:id", requireAdmin, async (req, res, next) => {
+  try {
+    const p = await prisma.product.findUnique({ where: { id: req.params.id } });
+    if (!p) return res.status(404).json({ error: "Product not found." });
+    await prisma.product.update({ where: { id: p.id }, data: { active: false } });
+    res.json({ ok: true });
+  } catch (e) { next(e); }
+});
+app.get("/api/admin/orders", requireAdmin, async (req, res, next) => {
+  try {
+    const orders = await prisma.order.findMany({ where: { paymentStatus: "Paid" }, orderBy: { createdAt: "desc" }, include: orderInclude });
+    res.json(orders.map(orderDto));
+  } catch (e) { next(e); }
+});
+app.patch("/api/admin/orders/:id", requireAdmin, async (req, res, next) => {
+  try {
+    const allowed = ["New", "Processing", "Shipped", "Delivered", "Cancelled"];
+    if (!allowed.includes(req.body?.status)) return res.status(400).json({ error: "Invalid order status." });
+    const order = await prisma.order.findUnique({ where: { displayId: req.params.id } });
+    if (!order) return res.status(404).json({ error: "Order not found." });
+    const updated = await prisma.order.update({ where: { id: order.id }, data: { status: req.body.status }, include: orderInclude });
+    res.json(orderDto(updated));
+  } catch (e) { next(e); }
 });
 
 app.get("/admin", (req, res) => res.sendFile(path.join(__dirname, "public", "admin", "index.html")));
 app.get("*", (req, res) => res.sendFile(path.join(__dirname, "public", "index.html")));
+app.use((err, req, res, next) => {
+  console.error(err);
+  if (res.headersSent) return next(err);
+  res.status(500).json({ error: "A server error occurred. Please try again." });
+});
 const port = process.env.PORT || 3000;
-app.listen(port, () => console.log("Store running at http://localhost:" + port));
+const server = app.listen(port, () => console.log("Store running at http://localhost:" + port));
+async function shutdown() { server.close(async () => { await prisma.$disconnect(); process.exit(0); }); }
+process.on("SIGINT", shutdown);
+process.on("SIGTERM", shutdown);
