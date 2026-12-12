@@ -188,7 +188,8 @@ $("form").onsubmit = async event => {
     $("phoneStep").hidden = false;
     return;
   }
-  setCheckoutMessage("Starting secure checkout…");
+  const paymentMethod = new FormData(event.target).get("paymentMethod") || "ONLINE";
+  setCheckoutMessage(paymentMethod === "COD" ? "Placing your order…" : "Starting secure checkout…");
   const customer = Object.fromEntries(new FormData(event.target));
   customer.phone = verifiedPhone;
   try {
@@ -196,10 +197,18 @@ $("form").onsubmit = async event => {
     const response = await fetch("/api/create-order", {
       method: "POST",
       headers: {"Content-Type":"application/json", "Authorization":"Bearer " + idToken},
-      body: JSON.stringify({items:Object.entries(cart).map(([id, quantity]) => ({id, quantity})), customer})
+      body: JSON.stringify({items:Object.entries(cart).map(([id, quantity]) => ({id, quantity})), customer, paymentMethod})
     });
     const order = await response.json();
     if (!response.ok) throw new Error(order.error || "Could not create order.");
+    if (paymentMethod === "COD") {
+      cart = {};
+      renderCart();
+      $("modal").classList.remove("show");
+      alert("Your COD order " + order.internalOrderId + " has been placed! Please pay ₹" + Number(order.amount).toLocaleString("en-IN") + " when it arrives. ♡");
+      await loadProducts();
+      return;
+    }
     if (!order.keyId) throw new Error("Razorpay is not configured yet. Add your test API keys to the server .env file.");
     const checkout = new Razorpay({
       key: order.keyId, amount: order.amount, currency: order.currency, order_id: order.orderId,
