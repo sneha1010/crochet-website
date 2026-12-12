@@ -9,3 +9,29 @@
 #modal .cta{width:100%}
 #otpMessage{font-size:12px;color:#914d43}
 #changePhone{margin-bottom:12px}
+
+
+/* Checkout payment method selector */
+.payment-options {
+  border: 1px solid #e7dfe8;
+  border-radius: 14px;
+  padding: 14px;
+  margin: 18px 0;
+}
+.payment-options legend {
+  padding: 0 6px;
+  color: #6e5875;
+  font-weight: 600;
+}
+.payment-choice {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 8px;
+  border-radius: 10px;
+  cursor: pointer;
+}
+.payment-choice + .payment-choice { border-top: 1px solid #eee8ef; }
+.payment-choice input { margin-top: 4px; accent-color: #94749d; }
+.payment-choice span { display: grid; gap: 3px; }
+.payment-choice small { color: #786f79; font-size: 0.85rem; }
