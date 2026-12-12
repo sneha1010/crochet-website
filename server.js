@@ -3,12 +3,19 @@ const express = require("express");
 const Razorpay = require("razorpay");
 const crypto = require("crypto");
 const path = require("path");
+const admin = require("firebase-admin");
 const { PrismaClient } = require("@prisma/client");
 
 const app = express();
 const prisma = new PrismaClient();
 app.use(express.json());
 app.use(express.static(path.join(__dirname, "public")));
+
+let firebaseAuth = null;
+if (process.env.GOOGLE_APPLICATION_CREDENTIALS) {
+  admin.initializeApp({ credential: admin.credential.applicationDefault() });
+  firebaseAuth = admin.auth();
+}
 
 const sessions = new Map();
 const loginAttempts = new Map();
@@ -19,6 +26,20 @@ function requireAdmin(req, res, next) {
   const token = req.get("x-admin-session");
   if (!token || !sessions.has(token)) return res.status(401).json({ error: "Please sign in again." });
   next();
+}
+async function requireVerifiedPhone(req, res, next) {
+  if (!firebaseAuth) return res.status(503).json({ error: "Phone verification is not configured on the server." });
+  const authorization = req.get("authorization") || "";
+  const match = authorization.match(/^Bearer (.+)$/);
+  if (!match) return res.status(401).json({ error: "Verify your mobile number before checkout." });
+  try {
+    const decoded = await firebaseAuth.verifyIdToken(match[1], true);
+    if (!decoded.phone_number) return res.status(401).json({ error: "Firebase token does not contain a verified phone number." });
+    req.verifiedPhone = decoded.phone_number;
+    next();
+  } catch (error) {
+    return res.status(401).json({ error: "Your phone verification has expired. Please verify again." });
+  }
 }
 function productDto(p) {
   return { ...p, price: Number(p.price) };
@@ -36,6 +57,18 @@ function orderDto(o) {
   };
 }
 
+app.get("/api/firebase-config", (req, res) => {
+  const config = {
+    apiKey: process.env.FIREBASE_API_KEY,
+    authDomain: process.env.FIREBASE_AUTH_DOMAIN,
+    projectId: process.env.FIREBASE_PROJECT_ID,
+    appId: process.env.FIREBASE_APP_ID
+  };
+  if (Object.values(config).some(value => !value)) return res.status(503).json({ error: "Firebase web configuration is incomplete." });
+  res.set("Cache-Control", "public, max-age=300");
+  res.json(config);
+});
+
 app.get("/api/products", async (req, res, next) => {
   try {
     const products = await prisma.product.findMany({ where: { active: true }, orderBy: { createdAt: "asc" } });
@@ -43,10 +76,12 @@ app.get("/api/products", async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
-app.post("/api/create-order", async (req, res) => {
+app.post("/api/create-order", requireVerifiedPhone, async (req, res) => {
   try {
     const { items, customer } = req.body || {};
-    if (!customer?.name || !customer?.email || !customer?.phone || !customer?.address) return res.status(400).json({ error: "Enter your name, email, phone number and delivery address." });
+    if (!customer?.name || !customer?.email || !customer?.address) return res.status(400).json({ error: "Enter your name, email and delivery address." });
+    const suppliedPhone = String(customer.phone || "").replace(/\\s/g, "");
+    if (suppliedPhone !== req.verifiedPhone) return res.status(401).json({ error: "The delivery phone number must match the verified mobile number." });
     if (!Array.isArray(items) || !items.length) return res.status(400).json({ error: "Cart is empty." });
     if (!process.env.RAZORPAY_KEY_ID || !process.env.RAZORPAY_KEY_SECRET) return res.status(503).json({ error: "Razorpay keys are not configured." });
 
@@ -68,7 +103,7 @@ app.post("/api/create-order", async (req, res) => {
     const razorpayOrder = await rz.orders.create({ amount: Math.round(amount * 100), currency: "INR", receipt: "clg_" + Date.now() });
     const customerRecord = await prisma.customer.create({ data: {
       name: String(customer.name).trim(), email: String(customer.email).trim(),
-      phone: String(customer.phone).trim(), address: String(customer.address).trim()
+      phone: req.verifiedPhone, address: String(customer.address).trim()
     }});
     const saved = await prisma.order.create({ data: {
       displayId: "CLG-" + crypto.randomBytes(4).toString("hex").toUpperCase(),
@@ -116,7 +151,7 @@ app.post("/api/admin/login", (req, res) => {
   const attempt = loginAttempts.get(ip) || { count: 0, since: Date.now() };
   if (Date.now() - attempt.since > 15 * 60 * 1000) { attempt.count = 0; attempt.since = Date.now(); }
   if (attempt.count >= 8) return res.status(429).json({ error: "Too many attempts. Try again in 15 minutes." });
-  if (!adminPassword) return res.status(503).json({ error: "Admin login is not configured. Set ADMIN_PASSWORD on the server." });
+  if (!adminPassword) return res.status(503).json({ error: "Admin login is not configured. Set ADMIN_PASSWORD on the server .env file." });
   if (req.body?.password !== adminPassword) {
     attempt.count += 1; loginAttempts.set(ip, attempt);
     return res.status(401).json({ error: "Incorrect password." });
