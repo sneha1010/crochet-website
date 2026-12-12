@@ -115,7 +115,7 @@ $("checkout").onclick = () => {
   $("modal").classList.add("show");
   $("phoneStep").hidden = false;
   $("deliveryStep").hidden = true;
-  $("phoneNumber").value = verifiedPhone ? verifiedPhone.replace(/^\\+91/, "") : "";
+  $("phoneNumber").value = verifiedPhone ? verifiedPhone.replace(/^\+91/, "") : "";
   $("otpCode").value = "";
   setOtpMessage("");
   setCheckoutMessage("");
@@ -146,7 +146,7 @@ $("sendOtp").onclick = async () => {
 
 $("verifyOtp").onclick = async () => {
   const code = $("otpCode").value.trim();
-  if (!confirmationResult || !/^\\d{6}$/.test(code)) { setOtpMessage("Enter the 6-digit OTP sent to your phone."); return; }
+  if (!confirmationResult || !/^\d{6}$/.test(code)) { setOtpMessage("Enter the 6-digit OTP sent to your phone."); return; }
   $("verifyOtp").disabled = true;
   setOtpMessage("Verifying your number…");
   try {
