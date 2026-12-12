@@ -1,5 +1,22 @@
 let products = [];
-let cart = {};
+const CART_STORAGE_KEY = "crochet_learningg_cart";
+let cart = loadSavedCart();
+
+function loadSavedCart() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(CART_STORAGE_KEY) || "{}");
+    if (!saved || typeof saved !== "object" || Array.isArray(saved)) return {};
+    return Object.fromEntries(Object.entries(saved)
+      .filter(([id, quantity]) => typeof id === "string" && Number.isInteger(quantity) && quantity > 0)
+      .map(([id, quantity]) => [id, Math.min(quantity, 10)]));
+  } catch {
+    return {};
+  }
+}
+function saveCart() {
+  try { localStorage.setItem(CART_STORAGE_KEY, JSON.stringify(cart)); }
+  catch (error) { console.warn("Could not save the bag in this browser.", error); }
+}
 const $ = id => document.getElementById(id);
 const rupee = n => "₹" + Number(n || 0).toLocaleString("en-IN");
 const escapeHtml = value => String(value ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -21,6 +38,7 @@ function renderProducts() {
     const quantity = cart[product.id] || 0;
     if (quantity >= product.stock) { alert("You have added all available stock for this product."); return; }
     cart[product.id] = quantity + 1;
+    saveCart();
     renderCart();
     openCart();
   }));
@@ -32,6 +50,14 @@ async function loadProducts() {
     const response = await fetch("/api/products");
     if (!response.ok) throw new Error("Could not load products.");
     products = await response.json();
+    cart = Object.fromEntries(Object.entries(cart)
+      .filter(([id]) => products.some(product => product.id === id))
+      .map(([id, quantity]) => {
+        const product = products.find(item => item.id === id);
+        return [id, Math.min(quantity, product.stock)];
+      })
+      .filter(([, quantity]) => quantity > 0));
+    saveCart();
     renderProducts();
     renderCart();
   } catch (error) {
@@ -65,6 +91,7 @@ function renderCart() {
       cart[id]--;
       if (cart[id] <= 0) delete cart[id];
     }
+    saveCart();
     renderCart();
   }));
 }
@@ -99,6 +126,7 @@ $("form").onsubmit = async event => {
     if (!response.ok) throw new Error(order.error || "Could not create order.");
     if (paymentMethod === "COD") {
       cart = {};
+      saveCart();
       renderCart();
       $("modal").classList.remove("show");
       alert("Your COD order " + order.internalOrderId + " has been placed! Please pay ₹" + Number(order.amount).toLocaleString("en-IN") + " when it arrives. ♡");
