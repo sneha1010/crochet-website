@@ -3,12 +3,19 @@ const express = require("express");
 const Razorpay = require("razorpay");
 const crypto = require("crypto");
 const path = require("path");
+const admin = require("firebase-admin");
 const { PrismaClient } = require("@prisma/client");
 
 const app = express();
 const prisma = new PrismaClient();
 app.use(express.json());
 app.use(express.static(path.join(__dirname, "public")));
+
+let firebaseAuth = null;
+if (process.env.GOOGLE_APPLICATION_CREDENTIALS) {
+  admin.initializeApp({ credential: admin.credential.applicationDefault() });
+  firebaseAuth = admin.auth();
+}
 
 const sessions = new Map();
 const loginAttempts = new Map();
@@ -20,6 +27,20 @@ function requireAdmin(req, res, next) {
   if (!token || !sessions.has(token)) return res.status(401).json({ error: "Please sign in again." });
   next();
 }
+async function requireVerifiedPhone(req, res, next) {
+  if (!firebaseAuth) return res.status(503).json({ error: "Phone verification is not configured on the server." });
+  const authorization = req.get("authorization") || "";
+  const match = authorization.match(/^Bearer (.+)$/);
+  if (!match) return res.status(401).json({ error: "Verify your mobile number before checkout." });
+  try {
+    const decoded = await firebaseAuth.verifyIdToken(match[1], true);
+    if (!decoded.phone_number) return res.status(401).json({ error: "Firebase token does not contain a verified phone number." });
+    req.verifiedPhone = decoded.phone_number;
+    next();
+  } catch (error) {
+    return res.status(401).json({ error: "Your phone verification has expired. Please verify again." });
+  }
+}
 function productDto(p) {
   return { ...p, price: Number(p.price) };
 }
@@ -30,11 +51,24 @@ function orderDto(o) {
     customer: { name: o.customer.name, email: o.customer.email, phone: o.customer.phone, address: o.customer.address },
     items: o.items.map(i => ({ id: i.productId, name: i.name, unitPrice: Number(i.unitPrice), quantity: i.quantity })),
     paymentId: o.razorpayPaymentId,
+    paymentMethod: o.paymentMethod,
     paymentStatus: o.paymentStatus,
     status: o.status,
     createdAt: o.createdAt.toISOString()
   };
 }
+
+app.get("/api/firebase-config", (req, res) => {
+  const config = {
+    apiKey: process.env.FIREBASE_API_KEY,
+    authDomain: process.env.FIREBASE_AUTH_DOMAIN,
+    projectId: process.env.FIREBASE_PROJECT_ID,
+    appId: process.env.FIREBASE_APP_ID
+  };
+  if (Object.values(config).some(value => !value)) return res.status(503).json({ error: "Firebase web configuration is incomplete." });
+  res.set("Cache-Control", "public, max-age=300");
+  res.json(config);
+});
 
 app.get("/api/products", async (req, res, next) => {
   try {
@@ -43,12 +77,16 @@ app.get("/api/products", async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
-app.post("/api/create-order", async (req, res) => {
+app.post("/api/create-order", requireVerifiedPhone, async (req, res) => {
   try {
-    const { items, customer } = req.body || {};
-    if (!customer?.name || !customer?.email || !customer?.phone || !customer?.address) return res.status(400).json({ error: "Complete all delivery details." });
+    const { items, customer, paymentMethod = "ONLINE" } = req.body || {};
+    const method = String(paymentMethod).toUpperCase();
+    if (!["ONLINE", "COD"].includes(method)) return res.status(400).json({ error: "Choose a valid payment method." });
+    if (!customer?.name || !customer?.email || !customer?.address) return res.status(400).json({ error: "Enter your name, email and delivery address." });
+    const suppliedPhone = String(customer.phone || "").replace(/\s/g, "");
+    if (suppliedPhone !== req.verifiedPhone) return res.status(401).json({ error: "The delivery phone number must match the verified mobile number." });
     if (!Array.isArray(items) || !items.length) return res.status(400).json({ error: "Cart is empty." });
-    if (!process.env.RAZORPAY_KEY_ID || !process.env.RAZORPAY_KEY_SECRET) return res.status(503).json({ error: "Razorpay keys are not configured." });
+    if (method === "ONLINE" && (!process.env.RAZORPAY_KEY_ID || !process.env.RAZORPAY_KEY_SECRET)) return res.status(503).json({ error: "Razorpay keys are not configured." });
 
     const requested = new Map();
     for (const item of items) {
@@ -64,22 +102,39 @@ app.post("/api/create-order", async (req, res) => {
       amount += Number(p.price) * quantity;
       return { productId: p.id, name: p.name, unitPrice: p.price, quantity };
     });
-    const rz = new Razorpay({ key_id: process.env.RAZORPAY_KEY_ID, key_secret: process.env.RAZORPAY_KEY_SECRET });
-    const razorpayOrder = await rz.orders.create({ amount: Math.round(amount * 100), currency: "INR", receipt: "clg_" + Date.now() });
-    const customerRecord = await prisma.customer.create({ data: {
-      name: String(customer.name).trim(), email: String(customer.email).trim(),
-      phone: String(customer.phone).trim(), address: String(customer.address).trim()
-    }});
-    const saved = await prisma.order.create({ data: {
-      displayId: "CLG-" + crypto.randomBytes(4).toString("hex").toUpperCase(),
-      customerId: customerRecord.id, amount, currency: "INR", paymentStatus: "Pending",
-      status: "Awaiting payment", razorpayOrderId: razorpayOrder.id,
-      items: { create: orderItems }
-    }});
-    res.json({ orderId: razorpayOrder.id, amount: razorpayOrder.amount, currency: razorpayOrder.currency, keyId: process.env.RAZORPAY_KEY_ID, internalOrderId: saved.displayId });
+    let razorpayOrder = null;
+    if (method === "ONLINE") {
+      const rz = new Razorpay({ key_id: process.env.RAZORPAY_KEY_ID, key_secret: process.env.RAZORPAY_KEY_SECRET });
+      razorpayOrder = await rz.orders.create({ amount: Math.round(amount * 100), currency: "INR", receipt: "clg_" + Date.now() });
+    }
+    const saved = await prisma.$transaction(async tx => {
+      if (method === "COD") {
+        for (const item of orderItems) {
+          const changed = await tx.product.updateMany({
+            where: { id: item.productId, active: true, stock: { gte: item.quantity } },
+            data: { stock: { decrement: item.quantity } }
+          });
+          if (changed.count !== 1) throw new Error("Insufficient stock for " + item.name + ".");
+        }
+      }
+      const customerRecord = await tx.customer.create({ data: {
+        name: String(customer.name).trim(), email: String(customer.email).trim(),
+        phone: req.verifiedPhone, address: String(customer.address).trim()
+      }});
+      return tx.order.create({ data: {
+        displayId: "CLG-" + crypto.randomBytes(4).toString("hex").toUpperCase(),
+        customerId: customerRecord.id, amount, currency: "INR", paymentMethod: method,
+        paymentStatus: "Pending", status: method === "COD" ? "New" : "Awaiting payment",
+        razorpayOrderId: razorpayOrder?.id || null,
+        items: { create: orderItems }
+      }});
+    });
+    if (method === "COD") {
+      return res.status(201).json({ method: "COD", internalOrderId: saved.displayId, amount: Number(saved.amount), currency: saved.currency });
+    }
+    res.json({ method: "ONLINE", orderId: razorpayOrder.id, amount: razorpayOrder.amount, currency: razorpayOrder.currency, keyId: process.env.RAZORPAY_KEY_ID, internalOrderId: saved.displayId });
   } catch (e) { res.status(400).json({ error: e.message || "Could not create order." }); }
 });
-
 app.post("/api/verify-payment", async (req, res) => {
   try {
     const { razorpay_order_id, razorpay_payment_id, razorpay_signature } = req.body || {};
@@ -116,7 +171,7 @@ app.post("/api/admin/login", (req, res) => {
   const attempt = loginAttempts.get(ip) || { count: 0, since: Date.now() };
   if (Date.now() - attempt.since > 15 * 60 * 1000) { attempt.count = 0; attempt.since = Date.now(); }
   if (attempt.count >= 8) return res.status(429).json({ error: "Too many attempts. Try again in 15 minutes." });
-  if (!adminPassword) return res.status(503).json({ error: "Admin login is not configured. Set ADMIN_PASSWORD on the server." });
+  if (!adminPassword) return res.status(503).json({ error: "Admin login is not configured. Set ADMIN_PASSWORD on the server .env file." });
   if (req.body?.password !== adminPassword) {
     attempt.count += 1; loginAttempts.set(ip, attempt);
     return res.status(401).json({ error: "Incorrect password." });
@@ -184,7 +239,7 @@ app.delete("/api/admin/products/:id", requireAdmin, async (req, res, next) => {
 });
 app.get("/api/admin/orders", requireAdmin, async (req, res, next) => {
   try {
-    const orders = await prisma.order.findMany({ where: { paymentStatus: "Paid" }, orderBy: { createdAt: "desc" }, include: orderInclude });
+    const orders = await prisma.order.findMany({ orderBy: { createdAt: "desc" }, include: orderInclude });
     res.json(orders.map(orderDto));
   } catch (e) { next(e); }
 });
