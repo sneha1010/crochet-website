@@ -37,6 +37,7 @@ model Order {
   amount Decimal @db.Decimal(10, 2)
   currency String @default("INR")
   paymentStatus String @default("Pending")
+  paymentMethod String @default("ONLINE")
   status String @default("New")
   razorpayOrderId String? @unique
   razorpayPaymentId String? @unique
