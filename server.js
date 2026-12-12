@@ -46,7 +46,7 @@ app.get("/api/products", async (req, res, next) => {
 app.post("/api/create-order", async (req, res) => {
   try {
     const { items, customer } = req.body || {};
-    if (!customer?.name || !customer?.email || !customer?.phone || !customer?.address) return res.status(400).json({ error: "Complete all delivery details." });
+    if (!customer?.name || !customer?.email || !customer?.address) return res.status(400).json({ error: "Enter your name, email and delivery address." });
     if (!Array.isArray(items) || !items.length) return res.status(400).json({ error: "Cart is empty." });
     if (!process.env.RAZORPAY_KEY_ID || !process.env.RAZORPAY_KEY_SECRET) return res.status(503).json({ error: "Razorpay keys are not configured." });
 
@@ -68,7 +68,7 @@ app.post("/api/create-order", async (req, res) => {
     const razorpayOrder = await rz.orders.create({ amount: Math.round(amount * 100), currency: "INR", receipt: "clg_" + Date.now() });
     const customerRecord = await prisma.customer.create({ data: {
       name: String(customer.name).trim(), email: String(customer.email).trim(),
-      phone: String(customer.phone).trim(), address: String(customer.address).trim()
+      phone: String(customer.phone || "").trim(), address: String(customer.address).trim()
     }});
     const saved = await prisma.order.create({ data: {
       displayId: "CLG-" + crypto.randomBytes(4).toString("hex").toUpperCase(),
