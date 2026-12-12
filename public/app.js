@@ -1,5 +1,14 @@
+import { initializeApp } from "https://www.gstatic.com/firebasejs/12.6.0/firebase-app.js";
+import {
+  getAuth, RecaptchaVerifier, signInWithPhoneNumber, signOut
+} from "https://www.gstatic.com/firebasejs/12.6.0/firebase-auth.js";
+
 let products = [];
 let cart = {};
+let firebaseAuth;
+let recaptchaVerifier;
+let confirmationResult;
+let verifiedPhone = "";
 const $ = id => document.getElementById(id);
 const rupee = n => "₹" + Number(n || 0).toLocaleString("en-IN");
 const escapeHtml = value => String(value ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -70,6 +79,33 @@ function renderCart() {
 }
 function openCart() { $("cart").classList.add("open"); $("shade").classList.add("show"); }
 function closeCart() { $("cart").classList.remove("open"); $("shade").classList.remove("show"); }
+function setOtpMessage(message) { $("otpMessage").textContent = message; }
+function setCheckoutMessage(message) { $("message").textContent = message; }
+function normalizeIndianPhone(value) {
+  const digits = String(value || "").replace(/\\D/g, "");
+  if (digits.length === 10) return "+91" + digits;
+  if (digits.length === 12 && digits.startsWith("91")) return "+" + digits;
+  if (digits.length === 11 && digits.startsWith("0")) return "+91" + digits.slice(1);
+  return "";
+}
+async function getFirebaseAuth() {
+  if (firebaseAuth) return firebaseAuth;
+  const response = await fetch("/api/firebase-config");
+  const config = await response.json();
+  if (!response.ok || !config.apiKey || !config.authDomain || !config.projectId || !config.appId) {
+    throw new Error("Firebase is not configured yet. Add the Firebase web app settings to your server .env file.");
+  }
+  const app = initializeApp(config);
+  firebaseAuth = getAuth(app);
+  firebaseAuth.languageCode = "en";
+  return firebaseAuth;
+}
+function resetRecaptcha() {
+  if (recaptchaVerifier) {
+    recaptchaVerifier.clear();
+    recaptchaVerifier = null;
+  }
+}
 $("openCart").onclick = openCart;
 $("close").onclick = closeCart;
 $("shade").onclick = closeCart;
@@ -77,16 +113,89 @@ $("checkout").onclick = () => {
   if (!Object.keys(cart).length) { alert("Your bag is empty. Add a product first."); return; }
   closeCart();
   $("modal").classList.add("show");
+  $("phoneStep").hidden = false;
+  $("deliveryStep").hidden = true;
+  $("phoneNumber").value = verifiedPhone ? verifiedPhone.replace(/^\\+91/, "") : "";
+  $("otpCode").value = "";
+  setOtpMessage("");
+  setCheckoutMessage("");
 };
 $("dismiss").onclick = () => $("modal").classList.remove("show");
+
+$("sendOtp").onclick = async () => {
+  const phone = normalizeIndianPhone($("phoneNumber").value);
+  if (!phone) { setOtpMessage("Enter a valid 10-digit Indian mobile number."); return; }
+  $("sendOtp").disabled = true;
+  setOtpMessage("Preparing secure verification…");
+  try {
+    const auth = await getFirebaseAuth();
+    if (auth.currentUser) await signOut(auth);
+    resetRecaptcha();
+    recaptchaVerifier = new RecaptchaVerifier(auth, "sendOtp", { size: "invisible" });
+    confirmationResult = await signInWithPhoneNumber(auth, phone, recaptchaVerifier);
+    verifiedPhone = phone;
+    $("otpStep").hidden = false;
+    setOtpMessage("OTP sent to " + phone + ". Please check your messages.");
+  } catch (error) {
+    resetRecaptcha();
+    setOtpMessage(error.message || "Could not send OTP. Please try again.");
+  } finally {
+    $("sendOtp").disabled = false;
+  }
+};
+
+$("verifyOtp").onclick = async () => {
+  const code = $("otpCode").value.trim();
+  if (!confirmationResult || !/^\\d{6}$/.test(code)) { setOtpMessage("Enter the 6-digit OTP sent to your phone."); return; }
+  $("verifyOtp").disabled = true;
+  setOtpMessage("Verifying your number…");
+  try {
+    const credential = await confirmationResult.confirm(code);
+    const tokenResult = await credential.user.getIdTokenResult(true);
+    const firebasePhone = credential.user.phoneNumber;
+    if (!firebasePhone || firebasePhone !== verifiedPhone || tokenResult.claims.phone_number !== verifiedPhone) {
+      throw new Error("The verified phone number does not match. Please request a new OTP.");
+    }
+    $("verifiedPhone").textContent = verifiedPhone;
+    $("phoneStep").hidden = true;
+    $("deliveryStep").hidden = false;
+    $("deliveryPhone").value = verifiedPhone;
+    setCheckoutMessage("");
+  } catch (error) {
+    setOtpMessage(error.message || "Invalid OTP. Please try again.");
+  } finally {
+    $("verifyOtp").disabled = false;
+  }
+};
+
+$("changePhone").onclick = async () => {
+  confirmationResult = null;
+  verifiedPhone = "";
+  $("otpStep").hidden = true;
+  $("phoneStep").hidden = false;
+  $("phoneNumber").value = "";
+  $("otpCode").value = "";
+  setOtpMessage("");
+  if (firebaseAuth?.currentUser) await signOut(firebaseAuth);
+  resetRecaptcha();
+};
+
 $("form").onsubmit = async event => {
   event.preventDefault();
-  $("message").textContent = "Starting secure checkout…";
+  if (!firebaseAuth?.currentUser || !verifiedPhone || firebaseAuth.currentUser.phoneNumber !== verifiedPhone) {
+    setCheckoutMessage("Please verify your mobile number before continuing.");
+    $("deliveryStep").hidden = true;
+    $("phoneStep").hidden = false;
+    return;
+  }
+  setCheckoutMessage("Starting secure checkout…");
   const customer = Object.fromEntries(new FormData(event.target));
+  customer.phone = verifiedPhone;
   try {
+    const idToken = await firebaseAuth.currentUser.getIdToken(true);
     const response = await fetch("/api/create-order", {
       method: "POST",
-      headers: {"Content-Type":"application/json"},
+      headers: {"Content-Type":"application/json", "Authorization":"Bearer " + idToken},
       body: JSON.stringify({items:Object.entries(cart).map(([id, quantity]) => ({id, quantity})), customer})
     });
     const order = await response.json();
@@ -101,7 +210,7 @@ $("form").onsubmit = async event => {
           method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(payment)
         });
         const result = await verification.json();
-        if (!verification.ok) { $("message").textContent = result.error || "Payment verification failed."; return; }
+        if (!verification.ok) { setCheckoutMessage(result.error || "Payment verification failed."); return; }
         cart = {};
         renderCart();
         $("modal").classList.remove("show");
@@ -109,10 +218,10 @@ $("form").onsubmit = async event => {
         await loadProducts();
       }
     });
-    checkout.on("payment.failed", failure => $("message").textContent = failure.error.description);
+    checkout.on("payment.failed", failure => setCheckoutMessage(failure.error.description));
     checkout.open();
   } catch (error) {
-    $("message").textContent = error.message;
+    setCheckoutMessage(error.message);
   }
 };
 loadProducts();
