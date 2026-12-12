@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Admin | crochet.learningg</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Playfair+Display:wght@500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/admin/admin.css">
+</head>
+<body>
+  <main id="loginView" class="login-wrap">
+    <form id="loginForm" class="login-card">
+      <div class="flower">✿</div><p class="eyebrow">CROCHET.LEARNINGG</p><h1>Welcome back</h1>
+      <p class="muted">Sign in to manage your little handmade store.</p>
+      <label>Admin password<input id="password" type="password" autocomplete="current-password" required></label>
+      <button class="primary" type="submit">Sign in</button><p id="loginError" class="error" role="alert"></p>
+      <a href="/" class="back-link">← Back to storefront</a>
+    </form>
+  </main>
+  <div id="appView" class="app-shell" hidden>
+    <aside class="sidebar">
+      <a class="brand" href="/admin">✿ crochet.learningg<small>STORE ADMIN</small></a>
+      <nav>
+        <button class="nav-link active" data-view="overview">▦ <span>Overview</span></button>
+        <button class="nav-link" data-view="products">✿ <span>Products</span></button>
+        <button class="nav-link" data-view="orders">▤ <span>Orders</span></button>
+      </nav>
+      <button id="logout" class="logout">↪ Sign out</button>
+    </aside>
+    <section class="workspace">
+      <header class="topbar"><div><p class="eyebrow">YOUR LITTLE BUSINESS</p><h1 id="pageTitle">Overview</h1></div><a href="/" target="_blank">View storefront ↗</a></header>
+      <div id="notice" class="notice" aria-live="polite"></div>
+      <section id="overviewView" class="view">
+        <div class="stats">
+          <article class="stat"><span>Total orders</span><strong id="statOrders">0</strong><small>All confirmed orders</small></article>
+          <article class="stat"><span>Revenue</span><strong id="statRevenue">₹0</strong><small>Successful payments</small></article>
+          <article class="stat"><span>To fulfil</span><strong id="statPending">0</strong><small>New or processing</small></article>
+          <article class="stat"><span>Low stock</span><strong id="statLow">0</strong><small>Five or fewer left</small></article>
+        </div>
+        <div class="panel"><div class="panel-heading"><div><p class="eyebrow">LATEST ACTIVITY</p><h2>Recent orders</h2></div><button class="text-button" data-go="orders">View all →</button></div><div id="recentOrders"></div></div>
+      </section>
+      <section id="productsView" class="view" hidden>
+        <div class="panel"><div class="panel-heading"><div><p class="eyebrow">YOUR CATALOGUE</p><h2>Products</h2></div><button id="addProduct" class="primary">＋ Add product</button></div><div id="productList"></div></div>
+        <form id="productForm" class="panel product-form" hidden>
+          <div class="panel-heading"><h2 id="productFormTitle">Add a product</h2><button type="button" id="cancelProduct" class="text-button">Close ×</button></div>
+          <input type="hidden" id="productId"><div class="form-grid">
+            <label>Product name<input id="productName" required></label><label>Price (₹)<input id="productPrice" type="number" min="1" step="1" required></label>
+            <label>Stock quantity<input id="productStock" type="number" min="0" step="1" required></label><label>Image path or URL<input id="productImage" placeholder="/images/your-product.png"></label>
+            <label class="full">Description<textarea id="productDescription" rows="3"></textarea></label>
+          </div><button class="primary" type="submit">Save product</button>
+        </form>
+      </section>
+      <section id="ordersView" class="view" hidden><div class="panel"><div class="panel-heading"><div><p class="eyebrow">CUSTOMER PURCHASES</p><h2>Orders</h2></div></div><div id="orderList"></div></div></section>
+      <p class="footnote">Admin preview · Store data is currently held in server memory and resets when the server restarts.</p>
+    </section>
+  </div>
+  <script src="/admin/admin.js"></script>
+</body></html>

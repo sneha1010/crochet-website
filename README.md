@@ -1,19 +1,24 @@
-# crochet.learningg store starter
+# crochet.learningg store
 
-Mobile-first custom storefront with product cards, cart, delivery form and a Razorpay Standard Checkout integration scaffold.
+Mobile-first handmade crochet storefront with a shopping bag and Razorpay Standard Checkout scaffold. The admin panel is available at `/admin`.
 
 ## Run locally
 1. Install Node.js 18 or newer.
 2. Run `npm install`.
 3. Copy `.env.example` to `.env`.
-4. Add Razorpay **test mode** Key ID and Key Secret to `.env`.
+4. Add Razorpay test credentials and set a strong, private `ADMIN_PASSWORD`.
 5. Run `npm start` and open http://localhost:3000.
+6. Open http://localhost:3000/admin and sign in with `ADMIN_PASSWORD`.
 
-## Important
-This is a starter prototype, not production-ready. The demo keeps orders in memory, so they disappear on server restart. Before taking real orders, add a database, persistent order/payment records, stock management, shipping calculation, email notifications, privacy/terms/refund/shipping policies, and backups. Test successful, failed and cancelled payments before switching to live keys. Never expose the Razorpay Key Secret in frontend code.
+## Admin panel (prototype)
+- Overview: paid order count, revenue, fulfilment queue and low-stock count.
+- Products: add, edit, hide, and update stock.
+- Orders: view paid orders and update fulfilment status.
+- Admin login: server-side password check, short-lived in-memory session token, and basic per-IP attempt limiting.
 
-Payment flow: server creates the Razorpay order, checkout collects payment, and the server verifies the payment signature before confirming it. Follow the official docs:
-- https://razorpay.com/docs/payments/payment-gateway/web-integration/standard/
-- https://razorpay.com/docs/payments/server-integration/nodejs/payment-gateway/build-integration/
+## Prototype limitations — do not use for live sales yet
+The app currently stores products, pending payments, orders, admin sessions and stock in server memory. All of this resets when the server restarts, and multiple server instances will not share state. Add PostgreSQL persistence, proper admin user accounts/roles, durable sessions, CSRF protections, Razorpay webhooks and idempotency, image upload storage, audit logs, and automated tests before production. The admin password must be configured as a server environment variable and must never be committed.
 
-Initial products: Single crochet sunflower ₹199; pair ₹299. Keep prices consistent between `server.js` and `public/app.js` until the catalogue is moved to a database.
+The public repository contains no real secrets. Keep your actual `.env` file out of Git.
+
+Payment flow: server creates the Razorpay order, checkout collects payment, and the server verifies the payment signature before confirming the order. Use Razorpay test mode until the full integration has been tested.
