@@ -14,6 +14,7 @@ model Product {
   active Boolean @default(true)
   image String @default("")
   orderItems OrderItem[]
+  cartItems CartItem[]
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   @@index([active])
@@ -56,4 +57,23 @@ model OrderItem {
   name String
   unitPrice Decimal @db.Decimal(10, 2)
   quantity Int
+}
+
+model Cart {
+  id String @id @default(cuid())
+  guestToken String @unique
+  items CartItem[]
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model CartItem {
+  id String @id @default(cuid())
+  cartId String
+  cart Cart @relation(fields: [cartId], references: [id], onDelete: Cascade)
+  productId String
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+  quantity Int
+  @@unique([cartId, productId])
+  @@index([cartId])
 }
