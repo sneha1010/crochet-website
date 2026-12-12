@@ -1,21 +1,42 @@
 let products = [];
-const CART_STORAGE_KEY = "crochet_learningg_cart";
-let cart = loadSavedCart();
+const CART_TOKEN_KEY = "crochet_learningg_cart_id";
+let cart = {};
+let cartSyncQueue = Promise.resolve();
 
-function loadSavedCart() {
-  try {
-    const saved = JSON.parse(localStorage.getItem(CART_STORAGE_KEY) || "{}");
-    if (!saved || typeof saved !== "object" || Array.isArray(saved)) return {};
-    return Object.fromEntries(Object.entries(saved)
-      .filter(([id, quantity]) => typeof id === "string" && Number.isInteger(quantity) && quantity > 0)
-      .map(([id, quantity]) => [id, Math.min(quantity, 10)]));
-  } catch {
-    return {};
+function getCartToken() {
+  let token = localStorage.getItem(CART_TOKEN_KEY);
+  if (!token) {
+    token = crypto.randomUUID();
+    localStorage.setItem(CART_TOKEN_KEY, token);
   }
+  return token;
 }
+const cartToken = getCartToken();
+
 function saveCart() {
-  try { localStorage.setItem(CART_STORAGE_KEY, JSON.stringify(cart)); }
-  catch (error) { console.warn("Could not save the bag in this browser.", error); }
+  const items = Object.entries(cart).map(([id, quantity]) => ({ id, quantity }));
+  cartSyncQueue = cartSyncQueue
+    .catch(() => {})
+    .then(async () => {
+      const response = await fetch("/api/cart/" + encodeURIComponent(cartToken), {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ items })
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "Could not save your bag.");
+    })
+    .catch(error => {
+      console.error(error);
+      setCheckoutMessage("Your bag could not sync with the server. Please check your connection.");
+    });
+  return cartSyncQueue;
+}
+async function loadCartFromDatabase() {
+  const response = await fetch("/api/cart/" + encodeURIComponent(cartToken));
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || "Could not restore your bag.");
+  cart = Object.fromEntries((result.items || []).map(item => [item.id, item.quantity]));
 }
 const $ = id => document.getElementById(id);
 const rupee = n => "₹" + Number(n || 0).toLocaleString("en-IN");
@@ -50,6 +71,7 @@ async function loadProducts() {
     const response = await fetch("/api/products");
     if (!response.ok) throw new Error("Could not load products.");
     products = await response.json();
+    await loadCartFromDatabase();
     cart = Object.fromEntries(Object.entries(cart)
       .filter(([id]) => products.some(product => product.id === id))
       .map(([id, quantity]) => {
@@ -57,9 +79,9 @@ async function loadProducts() {
         return [id, Math.min(quantity, product.stock)];
       })
       .filter(([, quantity]) => quantity > 0));
-    saveCart();
     renderProducts();
     renderCart();
+    await saveCart();
   } catch (error) {
     container.innerHTML = '<p class="empty">We could not load the collection. Please refresh the page.</p>';
     console.error(error);
@@ -126,7 +148,7 @@ $("form").onsubmit = async event => {
     if (!response.ok) throw new Error(order.error || "Could not create order.");
     if (paymentMethod === "COD") {
       cart = {};
-      saveCart();
+      await saveCart();
       renderCart();
       $("modal").classList.remove("show");
       alert("Your COD order " + order.internalOrderId + " has been placed! Please pay ₹" + Number(order.amount).toLocaleString("en-IN") + " when it arrives. ♡");
@@ -145,6 +167,7 @@ $("form").onsubmit = async event => {
         const result = await verification.json();
         if (!verification.ok) { setCheckoutMessage(result.error || "Payment verification failed."); return; }
         cart = {};
+        await saveCart();
         renderCart();
         $("modal").classList.remove("show");
         alert("Payment verified! Thank you for supporting handmade ♡");
