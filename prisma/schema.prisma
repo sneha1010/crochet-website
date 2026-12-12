@@ -1,0 +1,58 @@
+generator client {
+  provider = "prisma-client-js"
+}
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+model Product {
+  id String @id
+  name String
+  description String @default("")
+  price Decimal @db.Decimal(10, 2)
+  stock Int @default(0)
+  active Boolean @default(true)
+  image String @default("")
+  orderItems OrderItem[]
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@index([active])
+}
+model Customer {
+  id String @id @default(cuid())
+  name String
+  email String
+  phone String
+  address String
+  orders Order[]
+  createdAt DateTime @default(now())
+  @@index([phone])
+  @@index([email])
+}
+model Order {
+  id String @id @default(cuid())
+  displayId String @unique
+  customerId String
+  customer Customer @relation(fields: [customerId], references: [id])
+  amount Decimal @db.Decimal(10, 2)
+  currency String @default("INR")
+  paymentStatus String @default("Pending")
+  status String @default("New")
+  razorpayOrderId String? @unique
+  razorpayPaymentId String? @unique
+  items OrderItem[]
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@index([createdAt])
+  @@index([paymentStatus, status])
+}
+model OrderItem {
+  id String @id @default(cuid())
+  orderId String
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  productId String
+  product Product @relation(fields: [productId], references: [id])
+  name String
+  unitPrice Decimal @db.Decimal(10, 2)
+  quantity Int
+}
