@@ -1,1 +1,25 @@
-{"name":"crochet-learningg-store","version":"1.0.0","private":true,"scripts":{"start":"node server.js"},"dependencies":{"dotenv":"^16.4.7","express":"^4.21.2","razorpay":"^2.9.6"}}
+{
+  "name": "crochet-learningg-store",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js",
+    "db:generate": "prisma generate",
+    "db:migrate": "prisma migrate dev",
+    "db:deploy": "prisma migrate deploy",
+    "db:seed": "node prisma/seed.js"
+  },
+  "prisma": {
+    "seed": "node prisma/seed.js"
+  },
+  "dependencies": {
+    "@prisma/client": "6.19.0",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "razorpay": "^2.9.6"
+  },
+  "devDependencies": {
+    "prisma": "6.19.0"
+  }
+}
