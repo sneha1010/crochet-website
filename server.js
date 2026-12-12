@@ -47,6 +47,68 @@ app.get("/api/products", async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
+// Guest carts persist in PostgreSQL and intentionally have no automatic expiry.
+app.get("/api/cart/:guestToken", async (req, res, next) => {
+  try {
+    const token = String(req.params.guestToken || "");
+    if (!/^[a-f0-9-]{36}$/i.test(token)) return res.status(400).json({ error: "Invalid cart identifier." });
+    const cart = await prisma.cart.findUnique({
+      where: { guestToken: token },
+      include: { items: { include: { product: true } } }
+    });
+    if (!cart) return res.json({ items: [] });
+    const items = cart.items
+      .filter(item => item.product.active && item.product.stock > 0)
+      .map(item => ({ id: item.productId, quantity: Math.min(item.quantity, item.product.stock) }))
+      .filter(item => item.quantity > 0);
+    res.json({ items });
+  } catch (e) { next(e); }
+});
+
+app.put("/api/cart/:guestToken", async (req, res, next) => {
+  try {
+    const token = String(req.params.guestToken || "");
+    if (!/^[a-f0-9-]{36}$/i.test(token)) return res.status(400).json({ error: "Invalid cart identifier." });
+    const requested = req.body?.items;
+    if (!Array.isArray(requested)) return res.status(400).json({ error: "Cart items must be an array." });
+    const quantities = new Map();
+    for (const item of requested) {
+      const id = String(item.id || "");
+      const quantity = Number(item.quantity);
+      if (!id || !Number.isInteger(quantity) || quantity < 1 || quantity > 10) return res.status(400).json({ error: "Invalid cart item or quantity." });
+      quantities.set(id, quantity);
+    }
+    const products = quantities.size ? await prisma.product.findMany({ where: { id: { in: [...quantities.keys()] }, active: true } }) : [];
+    if (products.length !== quantities.size) return res.status(400).json({ error: "One or more products are unavailable." });
+    for (const product of products) {
+      if (quantities.get(product.id) > product.stock) return res.status(400).json({ error: product.name + " has only " + product.stock + " available." });
+    }
+    await prisma.$transaction(async tx => {
+      const cart = await tx.cart.upsert({
+        where: { guestToken: token },
+        create: { guestToken: token },
+        update: {}
+      });
+      await tx.cartItem.deleteMany({ where: { cartId: cart.id } });
+      if (products.length) {
+        await tx.cartItem.createMany({
+          data: products.map(product => ({ cartId: cart.id, productId: product.id, quantity: quantities.get(product.id) }))
+        });
+      }
+    });
+    res.json({ saved: true });
+  } catch (e) { next(e); }
+});
+
+app.delete("/api/cart/:guestToken", async (req, res, next) => {
+  try {
+    const token = String(req.params.guestToken || "");
+    if (!/^[a-f0-9-]{36}$/i.test(token)) return res.status(400).json({ error: "Invalid cart identifier." });
+    await prisma.cart.deleteMany({ where: { guestToken: token } });
+    res.json({ cleared: true });
+  } catch (e) { next(e); }
+});
+
 app.post("/api/create-order", async (req, res) => {
   try {
     const { items, customer, paymentMethod = "ONLINE" } = req.body || {};
